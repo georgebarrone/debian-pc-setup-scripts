@@ -8,16 +8,22 @@ if [[ ${EUID} -ne 0 ]]; then
     exit 1
 fi
 
-case "${1:-}" in
-    '')        BIND_MODE=lan ;;
-    --lan)     BIND_MODE=lan ;;
-    --local)   BIND_MODE=local ;;
-    *)         echo 'Usage: sudo bash install-x11vnc.sh [--local]' >&2; exit 1 ;;
-esac
-if (( $# > 1 )); then
-    echo 'Usage: sudo bash install-x11vnc.sh [--local]' >&2
-    exit 1
-fi
+# --local encrypts remote viewing by requiring an SSH tunnel.
+# --password-file is optional and must point to a root-owned, private file
+# supplied separately on the computer (never committed to the ISO).
+BIND_MODE=lan
+PASSWORD_SOURCE=''
+while (( $# > 0 )); do
+    case "$1" in
+        --lan) BIND_MODE=lan; shift ;;
+        --local) BIND_MODE=local; shift ;;
+        --password-file)
+            (( $# >= 2 )) || { echo '--password-file requires a filename' >&2; exit 2; }
+            PASSWORD_SOURCE="$2"
+            shift 2 ;;
+        *) echo 'Usage: sudo bash install-x11vnc.sh [--local|--lan] [--password-file /root/private-file]' >&2; exit 2 ;;
+    esac
+done
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -117,9 +123,34 @@ else
     }
 fi
 
-# x11vnc prompts for a VNC password, but does not place it on the command line.
+# Existing behavior prompts locally; --password-file supplies a secret via a
+# root-only on-device file so it is never exposed in process command arguments.
 PASSWORD_FILE=/etc/x11vnc.pass
-if [[ ! -f "$PASSWORD_FILE" ]]; then
+if [[ -n "$PASSWORD_SOURCE" ]]; then
+    if [[ ! -f "$PASSWORD_SOURCE" || -L "$PASSWORD_SOURCE" ]] ||
+       [[ "$(stat -c %u "$PASSWORD_SOURCE")" != 0 ]] ||
+       [[ -n "$(find "$PASSWORD_SOURCE" -maxdepth 0 -perm /077 -print)" ]]; then
+        echo '--password-file must be a root-owned regular file, mode 0600 or stricter.' >&2
+        exit 1
+    fi
+    IFS= read -r vnc_secret < "$PASSWORD_SOURCE" || [[ -n "${vnc_secret:-}" ]]
+    if (( ${#vnc_secret} < 8 )); then
+        echo 'The VNC password must contain at least 8 characters (only the first eight are used).' >&2
+        exit 1
+    fi
+    private_tmp="$(mktemp /etc/x11vnc.pass.XXXXXXXX)"
+    chmod 600 "$private_tmp"
+    # x11vnc -storepasswd reads its two hidden password prompts from stdin.
+    # Never pass the password itself as a command-line argument.
+    if ! printf '%s\n%s\nn\n' "$vnc_secret" "$vnc_secret" | x11vnc -storepasswd "$private_tmp"; then
+        unset vnc_secret
+        rm -f "$private_tmp"
+        echo 'Unable to create the VNC password file.' >&2
+        exit 1
+    fi
+    unset vnc_secret
+    mv -f "$private_tmp" "$PASSWORD_FILE"
+elif [[ ! -f "$PASSWORD_FILE" ]]; then
     echo 'Choose a VNC password (legacy VNC passwords use at most 8 characters).'
     x11vnc -storepasswd "$PASSWORD_FILE"
 fi
