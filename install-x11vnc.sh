@@ -142,7 +142,7 @@ if [[ -n "$PASSWORD_SOURCE" ]]; then
     chmod 600 "$private_tmp"
     # x11vnc -storepasswd reads its two hidden password prompts from stdin.
     # Never pass the password itself as a command-line argument.
-    if ! printf '%s\n%s\nn\n' "$vnc_secret" "$vnc_secret" | x11vnc -storepasswd "$private_tmp"; then
+    if ! printf '%s\n%s\ny\n' "$vnc_secret" "$vnc_secret" | x11vnc -storepasswd "$private_tmp"; then
         unset vnc_secret
         rm -f "$private_tmp"
         echo 'Unable to create the VNC password file.' >&2
